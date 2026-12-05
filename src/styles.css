@@ -77,3 +77,15 @@
   .invoice-source{margin-inline:15px}
   .invoice-template-picker .modal-actions .primary{flex:1}
 }
+
+@media print {
+  html,
+  body,
+  .print-only,
+  .print-only *,
+  .print-only *::before,
+  .print-only *::after {
+    color: #000 !important;
+    -webkit-text-fill-color: #000 !important;
+  }
+}
