@@ -1,5 +1,5 @@
 const PREFIX='tajer-pages-'+encodeURIComponent(new URL('./',self.location.href).pathname)+'-';
-const CACHE=PREFIX+'cd4b88fce4b7';
+const CACHE=PREFIX+'5f12f78ba8c7';
 const ROOT=new URL('./',self.location.href).href;
 const SHELL=new URL('index.html',ROOT).href;
 const FILES=['index.html','favicon.svg','manifest.webmanifest','icon-192.png','icon-512.png'].map(p=>new URL(p,ROOT).href);
