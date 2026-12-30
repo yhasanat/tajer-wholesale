@@ -1,11 +1,13 @@
 export type Currency = 'ILS'|'USD'|'CNY'|'JOD'|'EUR';
 export type ContainerStatus = 'draft'|'transit'|'received'|'final';
+export type ContainerFolder = 'active'|'archived'|'deleted';
 export type Container = {
   id:string;code:string;name:string;supplier:string;currency:Currency;fx:number;
   eta:string;notes:string;status:ContainerStatus;createdAt:string;receivedAt:string;
   parentId?:string;annexKind?:'addition'|'correction';documentDate?:string;
   correctionEffect?:{salesCost:number;stockLoss:number};
   shareCosts?:boolean;
+  archivedAt?:string;deletedAt?:string;
 };
 export type Item = {
   id:string;containerId:string;model:string;name:string;color:string;size:string;
@@ -89,6 +91,27 @@ export function batchItems(state:State,containerId:string) {
 
 export function containerAnnexes(state:State,containerId:string) {
   return state.containers.filter(container=>container.parentId===containerId);
+}
+
+// Filing is independent of receipt status: the ledger always uses the original records.
+export function containerFolder(container:Container,parent?:Container):ContainerFolder {
+  if(container.deletedAt || parent?.deletedAt) return 'deleted';
+  if(container.archivedAt || parent?.archivedAt) return 'archived';
+  return 'active';
+}
+
+export function containerDirectory(containers:Container[]) {
+  const parents=new Map(containers.map(container=>[container.id,container]));
+  const folders:Record<ContainerFolder,Container[]>={active:[],archived:[],deleted:[]};
+  const incoming:Container[]=[];
+  for(const container of containers) {
+    const parent=container.parentId?parents.get(container.parentId):undefined;
+    const folder=containerFolder(container,parent);
+    // Show a family once. A separately filed annex has its own entry.
+    if(!parent || folder!==containerFolder(parent)) folders[folder].push(container);
+    if(folder==='active' && !isReceived(container)) incoming.push(container);
+  }
+  return {folders,incoming};
 }
 
 export function containerRoot(state:State,containerId:string) {
@@ -509,6 +532,12 @@ export function report(state:State,from='',to='') {
     net:revenue-cost-delivery-expenses-loss,provisional};
 }
 function getContainer(s:State,id:unknown){const c=s.containers.find(c=>c.id===id);if(!c)throw Error('الحاوية غير موجودة.');return c;}
+function activeContainer(state:State,id:unknown) {
+  const container=getContainer(state,id);
+  const parent=container.parentId?getContainer(state,container.parentId):undefined;
+  if(containerFolder(container,parent)!=='active') throw Error('أعد الملف إلى الحاويات النشطة قبل تعديله.');
+  return container;
+}
 function editable(c:Container){if(c.status==='final')throw Error('تكلفة الحاوية معتمدة ومقفلة. أسعار البيع والملاحظات تبقى قابلة للتحديث.');}
 export function cleanItem(p:Record<string,any>,container:Container):Item{const cur=currency(p.currency||container.currency);const i:Item={id:uid(),containerId:container.id,model:text(p.model,100),name:text(p.name),color:text(p.color,80),size:text(p.size,60),barcode:text(p.barcode,100),quantity:integer(p.quantity,1),purchase:num(p.purchase),currency:cur,fx:rate(cur,p.fx??(cur===container.currency?container.fx:undefined)),volume:num(p.volume||0),weight:num(p.weight||0),price:num(p.price||0),notes:text(p.notes,3000),received:0,damaged:0};if(!i.model||!i.name)throw Error('رقم الموديل واسم الصنف مطلوبان.');return i;}
 function getOrCreateCustomer(s:State,p:Record<string,any>){if(p.customerId){const c=s.customers.find(c=>c.id===p.customerId);if(!c)throw Error('اختر زبونًا صحيحًا.');return c;}const name=text(p.customerName),phone=text(p.customerPhone,50);if(!name)throw Error('أدخل اسم الزبون.');const existing=s.customers.find(c=>phone?c.phone===phone:c.name===name);if(existing)return existing;const c:Customer={id:uid(),name,phone,address:'',notes:'',opening:0};s.customers.push(c);return c;}
@@ -529,7 +558,7 @@ export function itemReceiptDate(state:State,item:Item) {
 }
 
 function createAnnex(state:State,payload:Action['payload'],now:string) {
-  const parent=getContainer(state,payload.parentId);
+  const parent=activeContainer(state,payload.parentId);
   if(parent.parentId) throw Error('أضف الملحق من ملف الحاوية الأصلية.');
   const kind=payload.annexKind;
   if(kind!=='addition'&&kind!=='correction') throw Error('اختر نوع الملحق.');
@@ -551,7 +580,7 @@ function createAnnex(state:State,payload:Action['payload'],now:string) {
 }
 
 function recoverReceiptItem(state:State,payload:Action['payload']) {
-  const annex=getContainer(state,payload.containerId);
+  const annex=activeContainer(state,payload.containerId);
   const source=getItem(state,payload.itemId);
   if(annex.annexKind!=='correction'||isReceived(annex)||source.containerId!==annex.parentId||source.gradeOf) {
     throw Error('اختر صنفًا من الحاوية الأصلية لتصحيح جرد الملحق.');
@@ -591,7 +620,7 @@ function allocateSharedCost(state:State,payload:Action['payload']) {
   if(containerRoot(state,text(payload.containerId)).shareCosts) {
     throw Error('مشاركة مصاريف الحاويات مفعلة. حدّد نطاق المصروف من إعدادات المشاركة.');
   }
-  const annex=getContainer(state,payload.containerId);
+  const annex=activeContainer(state,payload.containerId);
   editable(annex);
   const parent=getContainer(state,annex.parentId);
   const source=state.costs.find(cost=>cost.id===payload.sourceCostId&&cost.containerId===parent.id);
@@ -613,7 +642,7 @@ function allocateSharedCost(state:State,payload:Action['payload']) {
 }
 
 function receiveDocument(state:State,previous:State,payload:Action['payload']) {
-  const container=getContainer(state,payload.id);
+  const container=activeContainer(state,payload.id);
   if(isReceived(container)) throw Error('الحاوية مستلمة بالفعل.');
   const items=batchItems(state,container.id);
   if(!items.length) throw Error('أضف الأصناف أولًا.');
@@ -818,7 +847,7 @@ function changeDocument(state:State,containerId:string,payload:Action['payload']
 }
 
 function changeCostSharing(state:State,payload:Action['payload'],now:string) {
-  const root=getContainer(state,payload.id);
+  const root=activeContainer(state,payload.id);
   if(root.parentId) throw Error('غيّر مشاركة المصاريف من الحاوية الأصلية.');
   if(typeof payload.enabled!=='boolean') throw Error('حدّد حالة مشاركة المصاريف.');
   const costs=familyCosts(state,root.id);
@@ -882,7 +911,7 @@ export function perform(previous:State,action:Action):State{
   const s:State=upgradeState(structuredClone(previous)),p=action.payload??{},now=new Date().toISOString();
   switch(action.type){
     case 'container.save': {
-      const old=p.id?getContainer(s,p.id):null;
+      const old=p.id?activeContainer(s,p.id):null;
       if(old&&isReceived(old)) {
         old.name=text(p.name)||old.name;
         old.notes=text(p.notes,5000);
@@ -905,19 +934,36 @@ export function perform(previous:State,action:Action):State{
     }
     case 'container.annex':createAnnex(s,p,now);break;
     case 'container.sharing':changeCostSharing(s,p,now);break;
-    case 'container.transit':{const c=getContainer(s,p.id);if(!['draft','transit'].includes(c.status))throw Error('الحاوية مستلمة بالفعل.');c.status='transit';break;}
+    case 'container.transit':{const c=activeContainer(s,p.id);if(!['draft','transit'].includes(c.status))throw Error('الحاوية مستلمة بالفعل.');c.status='transit';break;}
+    case 'container.archive': {
+      activeContainer(s,p.id).archivedAt=now;
+      break;
+    }
+    case 'container.unarchive': {
+      const container=getContainer(s,p.id);
+      const parent=container.parentId?getContainer(s,container.parentId):undefined;
+      if(!container.archivedAt || container.deletedAt || (parent && containerFolder(parent)!=='active')) {
+        throw Error('أعد الملف المؤرشف من قسم الحاويات المؤرشفة.');
+      }
+      delete container.archivedAt;
+      break;
+    }
     case 'container.delete': {
       const container=getContainer(s,p.id);
-      if(isReceived(container)) throw Error('لا يمكن حذف حاوية مستلمة.');
-      if(containerAnnexes(s,container.id).length) throw Error('احذف الملحقات المسودة قبل حذف ملف الحاوية.');
-      s.containers=s.containers.filter(entry=>entry.id!==container.id);
-      s.items=s.items.filter(item=>item.containerId!==container.id);
-      s.costs=s.costs.filter(cost=>cost.containerId!==container.id);
-      s.valuationChanges=s.valuationChanges.filter(change=>change.containerId!==container.id);
+      const parent=container.parentId?getContainer(s,container.parentId):undefined;
+      if(containerFolder(container,parent)==='deleted') throw Error('الملف موجود في المحذوفات.');
+      container.deletedAt=now;
+      break;
+    }
+    case 'container.restore': {
+      const container=getContainer(s,p.id);
+      const parent=container.parentId?getContainer(s,container.parentId):undefined;
+      if(!container.deletedAt || parent?.deletedAt) throw Error('استعد الملف من قسم الحاويات المحذوفة، بدءًا بالحاوية الأصلية.');
+      delete container.deletedAt;
       break;
     }
     case 'items.add': {
-      const container=getContainer(s,p.containerId);
+      const container=activeContainer(s,p.containerId);
       if(isReceived(container)) throw Error('إضافة الأصناف تكون قبل الاستلام. أضف سند ملحق للبضاعة اللاحقة.');
       if(!Array.isArray(p.items)||!p.items.length||p.items.length>1500) {
         throw Error('اختر من 1 إلى 1500 صنف في كل دفعة.');
@@ -937,7 +983,7 @@ export function perform(previous:State,action:Action):State{
     case 'receipt.correct':correctReceipt(s,p,now);break;
     case 'item.save': {
       const old=getItem(s,p.id);
-      const container=getContainer(s,old.containerId);
+      const container=activeContainer(s,old.containerId);
       if(isReceived(container)) throw Error('لتصحيح بيانات الصنف بعد الاستلام، افتح بطاقة الصنف.');
       if(old.recoveryOf) throw Error('أعد إدراج الكمية المصححة من سند الحاوية الأصلية.');
       const item=cleanItem(p,container);
@@ -952,10 +998,10 @@ export function perform(previous:State,action:Action):State{
     case 'item.details':saveProductDetails(s,p);break;
     case 'stock.record':recordStockMovement(s,p,now);break;
     case 'stock.recoveryPrice':approveRecoveryPrice(s,p,now);break;
-    case 'item.delete':{const i=s.items.find(v=>v.id===p.id);if(!i)throw Error('الصنف غير موجود.');const c=getContainer(s,i.containerId);if(!['draft','transit'].includes(c.status))throw Error('لا يمكن حذف صنف بعد الاستلام.');if(s.costs.some(e=>e.target===i.id&&e.basis==='direct'))throw Error('احذف المصروف المخصص لهذا الصنف أولًا.');s.items=s.items.filter(v=>v.id!==i.id);break;}
+    case 'item.delete':{const i=s.items.find(v=>v.id===p.id);if(!i)throw Error('الصنف غير موجود.');const c=activeContainer(s,i.containerId);if(!['draft','transit'].includes(c.status))throw Error('لا يمكن حذف صنف بعد الاستلام.');if(s.costs.some(e=>e.target===i.id&&e.basis==='direct'))throw Error('احذف المصروف المخصص لهذا الصنف أولًا.');s.items=s.items.filter(v=>v.id!==i.id);break;}
     case 'prices.save':{if(!Array.isArray(p.items)||p.items.length>3000)throw Error('قائمة الأسعار غير صحيحة.');for(const row of p.items){const item=s.items.find(i=>i.id===row.id);if(!item)throw Error('صنف غير موجود.');item.price=num(row.price);}break;}
     case 'cost.save': {
-      const container=getContainer(s,p.containerId);
+      const container=activeContainer(s,p.containerId);
       editable(container);
       const cur=currency(p.currency||'ILS');
       const old=p.id?s.costs.find(cost=>cost.id===p.id&&cost.containerId===container.id):undefined;
@@ -993,7 +1039,7 @@ export function perform(previous:State,action:Action):State{
     case 'cost.delete': {
       const cost=s.costs.find(entry=>entry.id===p.id);
       if(!cost) throw Error('المصروف غير موجود.');
-      const container=getContainer(s,cost.containerId);
+      const container=activeContainer(s,cost.containerId);
       editable(container);
       if(s.costs.some(entry=>entry.sourceCostId===cost.id)) {
         throw Error('راجع الحصص المسجلة للملحقات قبل حذف المصروف المشترك.');
@@ -1007,10 +1053,10 @@ export function perform(previous:State,action:Action):State{
       s.costs=s.costs.filter(entry=>entry.id!==cost.id);
       break;
     }
-    case 'cost.templates':{const c=getContainer(s,p.containerId);editable(c);const defaults=[['مصاريف الصين والتجميع','value'],['الشحن البحري والتأمين','value'],['التخليص والرسوم والمناولة','value'],['النقل إلى المستودع','quantity']];for(const [name,basis] of defaults)if(!s.costs.some(e=>e.containerId===c.id&&e.name===name))s.costs.push({id:uid(),containerId:c.id,name,amount:0,currency:'ILS',fx:1,basis:basis as Cost['basis'],target:'',confirmed:false,notes:''});break;}
+    case 'cost.templates':{const c=activeContainer(s,p.containerId);editable(c);const defaults=[['مصاريف الصين والتجميع','value'],['الشحن البحري والتأمين','value'],['التخليص والرسوم والمناولة','value'],['النقل إلى المستودع','quantity']];for(const [name,basis] of defaults)if(!s.costs.some(e=>e.containerId===c.id&&e.name===name))s.costs.push({id:uid(),containerId:c.id,name,amount:0,currency:'ILS',fx:1,basis:basis as Cost['basis'],target:'',confirmed:false,notes:''});break;}
     case 'container.receive':receiveDocument(s,previous,p);break;
     case 'container.finalize': {
-      const container=getContainer(s,p.id);
+      const container=activeContainer(s,p.id);
       if(container.status!=='received') throw Error('استلم الحاوية أولًا.');
       const costs=s.costs.filter(cost=>cost.containerId===container.id);
       if(costs.some(cost=>!cost.confirmed)) throw Error('حوّل جميع مصاريف الوصول إلى مبالغ مؤكدة قبل اعتماد التكلفة.');
