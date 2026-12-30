@@ -13,12 +13,15 @@ import { showInstallButton, subscribeInstall, installTajer, installationInstruct
 import { defaultProductSearch, normalizeSearch, productMatcher, productSearchColumns, type ProductSearchOptions } from '../lib/product-search';
 import { invoiceDraftFromSale, draftQuantities, type InvoiceDraftLine } from '../lib/invoice-draft';
 import {containerRoot,familyCosts,costScope,itemAvailable} from '../lib/domain';
+import {containerDirectory,containerFolder,type ContainerFolder} from '../lib/domain';
+import {Archive,ArchiveRestore,RotateCcw} from 'lucide-react';
+import {ConfirmContainerDeletion,ContainerFolderPicker,folderLabels} from './container-filing';
 
 type ValuationModal={kind:'sharing';container:Container}|{kind:'receiptCorrection';item:Item};
 type WarehouseModal={kind:'annex';parent:Container}|{kind:'sharedCost';annex:Container}|{kind:'recoverReceipt';annex:Container}
   |{kind:'details';item:Item}|{kind:'adjust';key:string;movementKind?:'cost'}|{kind:'journal';key:string}|{kind:'recoveryPrice';movement:StockMovement};
 type Page='containers'|'sales'|'inventory'|'reports';
-type Modal={kind:'container';value?:Container}|{kind:'item';value?:Item}|{kind:'cost';value?:Cost}|{kind:'import'}|{kind:'customer';value?:Customer}|{kind:'payment';customerId?:string}|{kind:'expense'}|{kind:'settings'}|{kind:'statement';customer:Customer}|{kind:'sale';sale:Sale}|{kind:'invoiceTemplate'}|{kind:'receive'}|{kind:'finalize'}|{kind:'void';sale:Sale}|{kind:'delete';type:string;id:string;title:string}|{kind:'stockprice';key:string}|{kind:'backup'}|{kind:'install'}|WarehouseModal|ValuationModal;
+type Modal={kind:'container';value?:Container}|{kind:'item';value?:Item}|{kind:'cost';value?:Cost}|{kind:'import'}|{kind:'customer';value?:Customer}|{kind:'payment';customerId?:string}|{kind:'expense'}|{kind:'settings'}|{kind:'statement';customer:Customer}|{kind:'sale';sale:Sale}|{kind:'invoiceTemplate'}|{kind:'receive'}|{kind:'finalize'}|{kind:'void';sale:Sale}|{kind:'delete';type:'item.delete'|'cost.delete';id:string;title:string}|{kind:'deleteContainer';id:string}|{kind:'stockprice';key:string}|{kind:'backup'}|{kind:'install'}|WarehouseModal|ValuationModal;
 type PrintTarget={kind:'container';id:string}|{kind:'sale';id:string}|{kind:'statement';id:string};
 const NAV=[{key:'containers' as Page,label:'الحاويات',sub:'من الشراء إلى الوصول',icon:ContainerIcon},{key:'sales' as Page,label:'بيع سريع',sub:'فواتير ودفعات',icon:ReceiptText},{key:'inventory' as Page,label:'المخزون',sub:'الأصناف المتاحة للبيع',icon:Boxes},{key:'reports' as Page,label:'الحسابات والتقارير',sub:'الربح والذمم',icon:ChartNoAxesCombined}];
 const currencyNames:Record<Currency,string>={ILS:'شيكل ₪',USD:'دولار $',CNY:'يوان ¥',JOD:'دينار',EUR:'يورو €'};
@@ -52,6 +55,8 @@ export default function TajerApp(){
   const [state,setState]=useState<State>(emptyState),[page,setPage]=useState<Page>('containers'),[selected,setSelected]=useState(''),[containerTab,setContainerTab]=useState('items'),[reportTab,setReportTab]=useState('profits'),[salesTab,setSalesTab]=useState('new');
   const [loading,setLoading]=useState(true),[saving,setSaving]=useState(false),[connected,setConnected]=useState(false),[demo,setDemo]=useState(false),[error,setError]=useState(''),[toast,setToast]=useState(''),[modal,setModal]=useState<Modal|null>(null),[modalError,setModalError]=useState('');
   const [search,setSearch]=useState(''),[containerSearch,setContainerSearch]=useState(''),[stockSearch,setStockSearch]=useState(''),[historySearch,setHistorySearch]=useState(''),[customerSearch,setCustomerSearch]=useState('');
+  const [folder,setFolder]=useState<ContainerFolder>('active');
+  const directory=useMemo(()=>containerDirectory(state.containers),[state.containers]);
   const [stockSearchOptions,setStockSearchOptions]=useState(defaultProductSearch);
   const [salesSearchOptions,setSalesSearchOptions]=useState(defaultProductSearch);
   const [visibleSalesCount,setVisibleSalesCount]=useState(6);
@@ -89,8 +94,8 @@ export default function TajerApp(){
     }catch(e){if(e instanceof ConflictError){setState(e.state);pending.current=null;}const message=e instanceof Error?e.message:'لم تُحفظ العملية.';setModalError(message);setError(message);throw e;}
     finally{setSaving(false);busy.current=false;}
   }
-  function startDemo(){setDemo(true);setState(demoState());setConnected(true);setError('');setLoading(false);setSelected('');resetInvoiceDraft();setPage('containers');setModal(null);}
-  function exitDemo(){demoRef.current=false;setDemo(false);setState(emptyState());setSelected('');resetInvoiceDraft();setModal(null);setLoading(true);refresh();}
+  function startDemo(){setDemo(true);setState(demoState());setConnected(true);setError('');setLoading(false);showFolder('active');resetInvoiceDraft();setPage('containers');setModal(null);}
+  function exitDemo(){demoRef.current=false;setDemo(false);setState(emptyState());showFolder('active');resetInvoiceDraft();setModal(null);setLoading(true);refresh();}
   function changeSaleSearch(value:string){setSearch(value);setVisibleSalesCount(6);}
   function resetInvoiceDraft(){
     setCart([]);setSourceInvoice('');setCostLine(null);
@@ -99,7 +104,18 @@ export default function TajerApp(){
     changeSaleSearch('');
   }
   function navigate(p:Page){setPage(p);changeSaleSearch('');setCostLine(null);}
+  function showFolder(next:ContainerFolder){setSelected('');setFolder(next);setContainerSearch('');}
   function openContainer(id:string,tab='items'){setSelected(id);setContainerTab(tab);setPage('containers');}
+  async function fileContainer(type:'container.archive'|'container.unarchive'|'container.delete'|'container.restore',id:string) {
+    try {
+      const next=await mutate({type,payload:{id}});
+      const container=next.containers.find(entry=>entry.id===id)!;
+      const destination=containerFolder(container,next.containers.find(entry=>entry.id===container.parentId));
+      setModal(null);
+      showFolder(destination);
+      setToast('نُقل ملف «'+container.name+'» إلى '+folderLabels[destination]+'.');
+    } catch { /* mutate keeps the current file open and displays the error. */ }
+  }
   const current=state.containers.find(c=>c.id===selected),calc=current?calculateContainer(state,current.id):null,stock=useMemo(()=>inventory(state),[state]),totals=useMemo(()=>report(state,from,to),[state,from,to]);
   const templateStock=useMemo(()=>sourceInvoice?availableSaleStock(state,saleDate):null,[sourceInvoice,state,saleDate]);
   const quantities=useMemo(()=>draftQuantities(cart),[cart]);
@@ -147,7 +163,7 @@ export default function TajerApp(){
   function backup(){download('tajer-backup-'+today()+'.json',new Blob([JSON.stringify(makeBackup(state,demo),null,2)],{type:'application/json'}));setToast('جُهزت النسخة الاحتياطية للتنزيل. احتفظ بها خارج المتصفح.');}
   async function restoreData(imported:State){
     if(busy.current)return;setSaving(true);busy.current=true;setModalError('');setError('');
-    try{const result=demoRef.current?{state:{...structuredClone(imported),revision:stateRef.current.revision+1}}:await getLocalStore().restore(imported,stateRef.current.revision);setState(result.state);setSelected('');resetInvoiceDraft();setPage('containers');setModal(null);setToast(demoRef.current?'استُعيدت البيانات داخل المثال التجريبي فقط.':'تمت استعادة البيانات. احتُفظ بلقطة داخلية للبيانات السابقة.');}
+    try{const result=demoRef.current?{state:{...structuredClone(imported),revision:stateRef.current.revision+1}}:await getLocalStore().restore(imported,stateRef.current.revision);setState(result.state);showFolder('active');resetInvoiceDraft();setPage('containers');setModal(null);setToast(demoRef.current?'استُعيدت البيانات داخل المثال التجريبي فقط.':'تمت استعادة البيانات. احتُفظ بلقطة داخلية للبيانات السابقة.');}
     catch(e){if(e instanceof ConflictError)setState(e.state);const message=e instanceof Error?e.message:'تعذّرت الاستعادة؛ بقيت بياناتك السابقة محفوظة.';setModalError(message);}
     finally{setSaving(false);busy.current=false;}
   }
@@ -170,34 +186,58 @@ export default function TajerApp(){
 
   function containersPage(){
     if(current&&calc)return containerDetail();
-    const roots=state.containers.filter(c=>!c.parentId);
-    const incoming=state.containers.filter(c=>!isReceived(c)),calculations=incoming.map(c=>calculateContainer(state,c.id));
+    const {folders,incoming}=directory;
+    const listed=folders[folder];
+    const visible=listed.filter(c=>bySearch([c.name,c.code,c.supplier,...containerAnnexes(state,c.id)
+      .filter(annex=>containerFolder(annex,c)===folder).flatMap(annex=>[annex.name,annex.code])],containerSearch)).slice().reverse();
+    const calculations=incoming.map(c=>calculateContainer(state,c.id));
     const incomingFamilies=new Set(incoming.map(c=>c.parentId||c.id));
     return <><PageHeader eyebrow="إدارة الاستيراد" title="الحاويات" description="كشف البضاعة وتكلفتها وتسعيرها… في ملف واحد." action={<button className="button primary" disabled={disabled} onClick={()=>open({kind:'container'})}><Plus/>حاوية جديدة</button>}/>
       <div className="stats-grid"><Stat icon={<Ship/>} label="حاويات قادمة" value={qty(incomingFamilies.size)} note="قيد التجهيز أو في الطريق"/><Stat icon={<Package/>} label="قطع في الحاويات القادمة" value={qty(calculations.reduce((n,c)=>n+c.quantity,0))} note="منفصلة عن المخزون المتاح"/><Stat icon={<Calculator/>} label="تكلفة الوصول المتوقعة" value={calculations.some(c=>!c.valid)?'تحتاج مراجعة':money(calculations.reduce((n,c)=>n+c.total,0))} note="بالشيكل · قبل اعتماد التكلفة"/></div>
-      {!state.containers.length?<div className="welcome-panel"><div className="welcome-copy"><span className="eyebrow">بداية مرتبة، وحسابات أوضح</span><h2>ابدأ من حاويتك القادمة.</h2><p>أضف كشف الموديلات، وزّع المصاريف، واعرف تكلفة القطعة وسعر بيعها قبل وصول البضاعة.</p><div className="welcome-steps"><span><b>1</b>كشف الأصناف</span><span><b>2</b>تكلفة الوصول</span><span><b>3</b>التسعير والبيع</span></div><div className="actions"><button className="button primary" disabled={disabled} onClick={()=>open({kind:'container'})}><Plus/>إضافة أول حاوية</button><button className="button" onClick={startDemo}>استعراض مثال تجريبي<ArrowLeft/></button></div></div><div className="welcome-art" aria-hidden="true"><div className="art-grid"/><div className="art-ship"><ContainerIcon/><span>من الصين إلى مخزنك</span></div><div className="art-label"><CheckCircle2/>تكلفة واضحة لكل قطعة</div></div></div>:<>
-      <div className="section-toolbar"><h2>ملفات الحاويات <span className="count">{roots.length}</span></h2><SearchBox value={containerSearch} onChange={setContainerSearch} placeholder="ابحث باسم الحاوية أو المورد"/></div>
-      <div className="container-grid">{roots.filter(c=>bySearch([c.name,c.code,c.supplier,...containerAnnexes(state,c.id).flatMap(a=>[a.name,a.code])],containerSearch)).slice().reverse().map(c=>{const v=calculateContainerFamily(state,c.id);return <button key={c.id} className="container-card" onClick={()=>openContainer(c.id)}><div className="container-card-top"><span className="container-icon"><ContainerIcon/></span><Badge status={c.status}/></div><span className="container-code">{c.code}</span><h3>{c.name}</h3><p>{c.supplier||'لم يحدد المورد'}</p><div className="container-card-values"><div><span>عدد القطع</span><strong>{qty(v.quantity)}</strong></div><div><span>إجمالي تكلفة الوصول</span><strong>{v.valid?money(v.total):'تحتاج مراجعة'}</strong></div></div><div className="container-card-bottom"><span>{v.rows.length} أصناف{v.calculations.length>1?' · '+(v.calculations.length-1)+' ملحق':''}{c.eta?' · وصول متوقع '+c.eta:''}</span><ArrowLeft size={18}/></div></button>;})}</div>
+      <ContainerFolderPicker value={folder} entries={folders} onChange={showFolder}/>
+      {!state.containers.length&&folder==='active'?<div className="welcome-panel"><div className="welcome-copy"><span className="eyebrow">بداية مرتبة، وحسابات أوضح</span><h2>ابدأ من حاويتك القادمة.</h2><p>أضف كشف الموديلات، وزّع المصاريف، واعرف تكلفة القطعة وسعر بيعها قبل وصول البضاعة.</p><div className="welcome-steps"><span><b>1</b>كشف الأصناف</span><span><b>2</b>تكلفة الوصول</span><span><b>3</b>التسعير والبيع</span></div><div className="actions"><button className="button primary" disabled={disabled} onClick={()=>open({kind:'container'})}><Plus/>إضافة أول حاوية</button><button className="button" onClick={startDemo}>استعراض مثال تجريبي<ArrowLeft/></button></div></div><div className="welcome-art" aria-hidden="true"><div className="art-grid"/><div className="art-ship"><ContainerIcon/><span>من الصين إلى مخزنك</span></div><div className="art-label"><CheckCircle2/>تكلفة واضحة لكل قطعة</div></div></div>:<>
+      <div className="section-toolbar"><h2>{folderLabels[folder]}</h2><SearchBox value={containerSearch} onChange={setContainerSearch} placeholder="ابحث باسم الحاوية أو رمزها أو المورد"/></div>
+      {visible.length===0&&<div className="panel empty-small">{containerSearch?'لا توجد ملفات مطابقة للبحث.':folder==='deleted'?'لا توجد حاويات محذوفة.':folder==='archived'?'لا توجد حاويات مؤرشفة.':'لا توجد حاويات نشطة.'}</div>}
+      <div className="container-grid">{visible.map(c=>{const v=calculateContainerFamily(state,c.id);return <button key={c.id} className="container-card" onClick={()=>openContainer(c.id)}><div className="container-card-top"><span className="container-icon"><ContainerIcon/></span><Badge status={c.status}/></div><span className="container-code">{c.code}{c.parentId?' · ملحق':''}</span><h3>{c.name}</h3><p>{c.supplier||'لم يحدد المورد'}</p><div className="container-card-values"><div><span>عدد القطع</span><strong>{qty(v.quantity)}</strong></div><div><span>إجمالي تكلفة الوصول</span><strong>{v.valid?money(v.total):'تحتاج مراجعة'}</strong></div></div><div className="container-card-bottom"><span>{v.rows.length} أصناف{v.calculations.length>1?' · '+(v.calculations.length-1)+' ملحق':''}{c.eta?' · وصول متوقع '+c.eta:''}</span><ArrowLeft size={18}/></div></button>;})}</div>
       </>}
     </>;
   }
   function containerDetail(){if(!current||!calc)return null;const c=current,v=calc,items=batchItems(state,c.id),costs=state.costs.filter(e=>e.containerId===c.id),editable=!isReceived(c);
     const parent=state.containers.find(entry=>entry.id===c.parentId);
+    const fileFolder=containerFolder(c,parent);
+    const parentFolder=parent?containerFolder(parent):'active';
+    const inheritsFolder=!!parent&&fileFolder!=='active'&&fileFolder===parentFolder;
+    const fileDisabled=disabled||fileFolder!=='active';
+    const fileName=parent?'الملحق':'الحاوية';
     const root=containerRoot(state,c.id);
     const annexes=containerAnnexes(state,c.id);
     const family=containerTab==='annexes'?calculateContainerFamily(state,c.id):null;
     const sourceCosts=state.costs.filter(cost=>cost.containerId===parent?.id&&!cost.sourceCostId&&cost.basis!=='direct'&&sharedCostRemaining(state,cost)>0);
     const canShare=!root.shareCosts&&!!parent&&editable&&sourceCosts.length>0&&(parent.status!=='final'||c.annexKind==='correction');
-    return <><button className="back-link" onClick={()=>parent?openContainer(parent.id,'annexes'):setSelected('')}><ArrowRight size={16}/>{parent?'العودة إلى ملحقات '+parent.code:'جميع الحاويات'}</button><PageHeader eyebrow={c.code+' / '+(c.supplier||'ملف الحاوية')} title={c.name} description={parent?[c.annexKind==='correction'?'تصحيح جرد':'بضاعة ملحقة',c.documentDate,c.eta&&'وصول متوقع '+c.eta].filter(Boolean).join(' · '):c.eta?'الوصول المتوقع '+c.eta:'كشف الحاوية ومصاريفها وأسعارها'} action={<div className="actions"><button className="icon-button" aria-label="تعديل بيانات الحاوية" disabled={disabled} onClick={()=>open({kind:'container',value:c})}><Pencil/></button><button className="button" onClick={exportContainer}><Download/>تصدير</button><button className="icon-button" aria-label="طباعة كشف الحاوية" onClick={()=>print({kind:'container',id:c.id})}><Printer/></button>{parent&&editable&&<button className="icon-button danger-text" aria-label="حذف الملحق" disabled={disabled} onClick={()=>open({kind:'delete',type:'container.delete',id:c.id,title:'حذف الملحق '+c.name})}><Trash2 size={16}/></button>}</div>}/>
-      <div className="container-banner"><div><ContainerIcon/><div><strong>{statusLabels[c.status]}</strong><span>{['draft','transit'].includes(c.status)?'الأصناف في الطريق؛ ستدخل المخزون بعد الاستلام.':c.status==='received'?'يمكن البيع من هذه الحاوية؛ ربحها تقديري حتى اعتماد التكلفة.':'تكلفة الوصول معتمدة ومحفوظة لكل دفعة.'}</span></div></div><div className="actions">{c.status==='draft'&&<button className="button light" disabled={disabled} onClick={()=>mutate({type:'container.transit',payload:{id:c.id}}).catch(()=>{})}><Ship/>تحديد «في الطريق»</button>}{c.status==='received'&&<button className="button light" disabled={disabled} onClick={()=>open({kind:'finalize'})}><ShieldCheck/>اعتماد التكلفة النهائية</button>}</div></div>
+    return <><button className="back-link" onClick={()=>parent&&parentFolder===fileFolder?openContainer(parent.id,'annexes'):showFolder(fileFolder)}>
+      <ArrowRight size={16}/>{parent&&parentFolder===fileFolder?'العودة إلى ملحقات '+parent.code:folderLabels[fileFolder]}
+    </button>
+      <PageHeader eyebrow={c.code+' / '+(c.supplier||'ملف الحاوية')} title={c.name} description={parent?[c.annexKind==='correction'?'تصحيح جرد':'بضاعة ملحقة',c.documentDate,c.eta&&'وصول متوقع '+c.eta].filter(Boolean).join(' · '):c.eta?'الوصول المتوقع '+c.eta:'كشف الحاوية ومصاريفها وأسعارها'} action={<div className="actions">
+        {fileFolder==='active'&&<button className="icon-button" aria-label="تعديل بيانات الحاوية" disabled={disabled} onClick={()=>open({kind:'container',value:c})}><Pencil/></button>}
+        <button className="button" onClick={exportContainer}><Download/>تصدير</button>
+        <button className="icon-button" aria-label="طباعة كشف الحاوية" onClick={()=>print({kind:'container',id:c.id})}><Printer/></button>
+        {fileFolder==='active'&&<button className="button" disabled={disabled} onClick={()=>fileContainer('container.archive',c.id)}><Archive/>أرشفة {fileName}</button>}
+        {!inheritsFolder&&fileFolder==='archived'&&<button className="button primary" disabled={disabled} onClick={()=>fileContainer('container.unarchive',c.id)}><ArchiveRestore/>إلغاء الأرشفة</button>}
+        {!inheritsFolder&&fileFolder==='deleted'&&<button className="button primary" disabled={disabled} onClick={()=>fileContainer('container.restore',c.id)}><RotateCcw/>استعادة {fileName}</button>}
+        {!inheritsFolder&&fileFolder!=='deleted'&&<button className="button danger-text" disabled={disabled} onClick={()=>open({kind:'deleteContainer',id:c.id})}><Trash2/>حذف {fileName}</button>}
+      </div>}/>
+      {fileFolder!=='active'&&<Notice>هذا الملف في {folderLabels[fileFolder]}.
+        {inheritsFolder?' يمكنك استعادته من ملف الحاوية الأصلية.':fileFolder==='deleted'&&(c.archivedAt||parentFolder==='archived')?' عند الاستعادة سيعود إلى الأرشيف.':' يمكنك إعادته إلى الحاويات النشطة.'}</Notice>}
+      <div className="container-banner"><div><ContainerIcon/><div><strong>{statusLabels[c.status]}</strong><span>{['draft','transit'].includes(c.status)?'الأصناف في الطريق؛ ستدخل المخزون بعد الاستلام.':c.status==='received'?'يمكن البيع من هذه الحاوية؛ ربحها تقديري حتى اعتماد التكلفة.':'تكلفة الوصول معتمدة ومحفوظة لكل دفعة.'}</span></div></div><div className="actions">{c.status==='draft'&&<button className="button light" disabled={fileDisabled} onClick={()=>mutate({type:'container.transit',payload:{id:c.id}}).catch(()=>{})}><Ship/>تحديد «في الطريق»</button>}{c.status==='received'&&<button className="button light" disabled={fileDisabled} onClick={()=>open({kind:'finalize'})}><ShieldCheck/>اعتماد التكلفة النهائية</button>}</div></div>
       <div className="stats-grid"><Stat icon={<Package/>} label={editable?'عدد القطع المتوقع':'القطع السليمة المستلمة'} value={qty(v.quantity)}/><Stat icon={<Calculator/>} label="إجمالي تكلفة الوصول" value={v.valid?money(v.total):'غير مكتملة'} note={'شراء '+money(v.base)+' + مصاريف '+money(v.extra)}/><Stat icon={<ChartNoAxesCombined/>} label="الربح الإجمالي المتوقع" value={v.valid?money(v.profit):'غير مكتمل'} note="عند بيع الكمية بالسعر المقترح"/></div>
       <div className="tabs container-tabs" role="tablist" aria-label="تفاصيل الحاوية">{[{id:'items',label:'الأصناف',icon:Boxes},{id:'costs',label:'التكاليف',icon:Calculator},{id:'pricing',label:'التسعير',icon:Tags},{id:'receive',label:'الاستلام',icon:ClipboardCheck},...(!parent?[{id:'annexes',label:'ملحقات الحاوية',icon:Package}]:[])].map(t=><button key={t.id} role="tab" aria-selected={containerTab===t.id} className={containerTab===t.id?'active':''} onClick={()=>setContainerTab(t.id)}><t.icon size={18}/>{t.label}{t.id==='items'&&<span className="tab-count">{items.length}</span>}</button>)}</div>
       {!v.valid&&<ErrorNote>{v.issues.join(' ')}</ErrorNote>}
       {c.correctionEffect&&<Notice>أثر تصحيح الجرد عند اعتماده · فرق تكلفة المبيعات {money(c.correctionEffect.salesCost)} · فرق خسارة الاستلام والمخزون {money(c.correctionEffect.stockLoss)}.</Notice>}
-      {family&&!parent&&<><Panel title="ملحقات الحاوية" icon={<Package/>} action={<button className="button primary small" disabled={disabled} onClick={()=>open({kind:'annex',parent:c})}><Plus/>إضافة ملحق</button>}>
+      {family&&!parent&&<><Panel title="ملحقات الحاوية" icon={<Package/>} action={<button className="button primary small" disabled={fileDisabled} onClick={()=>open({kind:'annex',parent:c})}><Plus/>إضافة ملحق</button>}>
         <DataTable headers={['السند','النوع','التاريخ','الحالة','القطع','التكلفة','']} rows={annexes.map(annex=>{
           const detail=calculateContainer(state,annex.id);
-          return [<div key="name"><strong>{annex.name}</strong><small className="muted block">{annex.code}</small></div>,annex.annexKind==='correction'?'تصحيح جرد':'بضاعة ملحقة',annex.documentDate||'—',<Badge key="status" status={annex.status}/>,qty(detail.quantity),detail.valid?money(detail.total):'تحتاج مراجعة',<button key="open" className="button small" onClick={()=>openContainer(annex.id)}>فتح الملحق<ArrowLeft size={16}/></button>];
+          const annexFolder=containerFolder(annex,c);
+          return [<div key="name"><strong>{annex.name}</strong><small className="muted block">{annex.code}{annexFolder!=='active'?' · '+folderLabels[annexFolder]:''}</small></div>,annex.annexKind==='correction'?'تصحيح جرد':'بضاعة ملحقة',annex.documentDate||'—',<Badge key="status" status={annex.status}/>,qty(detail.quantity),detail.valid?money(detail.total):'تحتاج مراجعة',<button key="open" className="button small" onClick={()=>openContainer(annex.id)}>فتح الملحق<ArrowLeft size={16}/></button>];
         })} empty="أضف سندًا مستقلًا للبضاعة الملحقة أو لتصحيح صنف سقط من الجرد."/>
       </Panel>
       {annexes.length>0&&<Panel title="كشف الأصناف في الحاوية وملحقاتها" icon={<Boxes/>}>
@@ -206,8 +246,8 @@ export default function TajerApp(){
           return [row.batchCode,<ItemName key={row.item.id} item={row.item}/>,qty(row.count),isReceived(batch)?'سليم مستلم':'متوقع',money(row.total)];
         })}/>
       </Panel>}</>}
-      {containerTab==='items'&&<Panel title="كشف الأصناف" icon={<Boxes/>} action={editable&&<div className="actions"><button className="button small" disabled={disabled} onClick={()=>open({kind:'import'})}><Upload/>استيراد ملف</button><button className="button primary small" disabled={disabled} onClick={()=>open({kind:'item'})}><Plus/>إضافة صنف</button>{c.annexKind==='correction'&&<button className="button small" disabled={disabled} onClick={()=>open({kind:'recoverReceipt',annex:c})}>كمية من الجرد السابق</button>}</div>}>
-        <DataTable headers={['الموديل والصنف','الكمية','شراء القطعة','إجمالي الشراء','تكلفة القطعة واصلة','']} rows={v.rows.map(r=>[<ItemName key={r.item.id} item={r.item}/>,qty(r.item.quantity),<div key="buy">{qty(r.item.purchase)} {currencyNames[r.item.currency]}{r.item.currency!=='ILS'&&<small className="muted block">صرف: {r.item.fx}</small>}</div>,money(r.base),v.valid?money(r.unit):'—',<div className="row-actions" key="actions">{r.item.notes&&<span className="note-marker" title={r.item.notes}><NotebookPen size={16}/></span>}{!r.item.recoveryOf||!editable?<button className="icon-button" aria-label={'تعديل '+r.item.model} disabled={disabled} onClick={()=>open(editable?{kind:'item',value:r.item}:{kind:'details',item:r.item})}><Pencil size={16}/></button>:null}{editable&&<><button className="icon-button danger-text" aria-label={'حذف '+r.item.model} disabled={disabled} onClick={()=>open({kind:'delete',type:'item.delete',id:r.item.id,title:'حذف الصنف '+r.item.model})}><Trash2 size={16}/></button></>}</div>])} empty="أضف الأصناف يدويًا أو استورد كشف Excel / CSV."/>
+      {containerTab==='items'&&<Panel title="كشف الأصناف" icon={<Boxes/>} action={editable&&<div className="actions"><button className="button small" disabled={fileDisabled} onClick={()=>open({kind:'import'})}><Upload/>استيراد ملف</button><button className="button primary small" disabled={fileDisabled} onClick={()=>open({kind:'item'})}><Plus/>إضافة صنف</button>{c.annexKind==='correction'&&<button className="button small" disabled={fileDisabled} onClick={()=>open({kind:'recoverReceipt',annex:c})}>كمية من الجرد السابق</button>}</div>}>
+        <DataTable headers={['الموديل والصنف','الكمية','شراء القطعة','إجمالي الشراء','تكلفة القطعة واصلة','']} rows={v.rows.map(r=>[<ItemName key={r.item.id} item={r.item}/>,qty(r.item.quantity),<div key="buy">{qty(r.item.purchase)} {currencyNames[r.item.currency]}{r.item.currency!=='ILS'&&<small className="muted block">صرف: {r.item.fx}</small>}</div>,money(r.base),v.valid?money(r.unit):'—',<div className="row-actions" key="actions">{r.item.notes&&<span className="note-marker" title={r.item.notes}><NotebookPen size={16}/></span>}{!r.item.recoveryOf||!editable?<button className="icon-button" aria-label={'تعديل '+r.item.model} disabled={fileDisabled} onClick={()=>open(editable?{kind:'item',value:r.item}:{kind:'details',item:r.item})}><Pencil size={16}/></button>:null}{editable&&<><button className="icon-button danger-text" aria-label={'حذف '+r.item.model} disabled={fileDisabled} onClick={()=>open({kind:'delete',type:'item.delete',id:r.item.id,title:'حذف الصنف '+r.item.model})}><Trash2 size={16}/></button></>}</div>])} empty="أضف الأصناف يدويًا أو استورد كشف Excel / CSV."/>
       </Panel>}
       {containerTab==='costs'&&<>
         <Panel title="مشاركة مصاريف الحاويات" icon={<Calculator/>}>
@@ -215,16 +255,16 @@ export default function TajerApp(){
             <div><strong>{root.shareCosts?'المشاركة مفعلة':'المشاركة غير مفعلة'}</strong>
               <p>توزيع مصاريف الوصول المشتركة على أصناف الحاوية الأصلية وملحقاتها.</p>
             </div>
-            <button className="button primary small" disabled={disabled} onClick={()=>open({kind:'sharing',container:root})}>
+            <button className="button primary small" disabled={fileDisabled} onClick={()=>open({kind:'sharing',container:root})}>
               {root.shareCosts?'إعداد المشاركة':'تفعيل المشاركة'}
             </button>
           </div>
           {root.shareCosts&&v.provisional&&<Notice>تكلفة المجموعة تقديرية حتى اعتماد تكاليف الحاوية وملحقاتها.</Notice>}
         </Panel>
         <Panel title="مصاريف الوصول" icon={<Calculator/>} action={c.status!=='final'&&<div className="actions">
-          <button className="button small" disabled={disabled} onClick={()=>mutate({type:'cost.templates',payload:{containerId:c.id}}).catch(()=>{})}>البنود الشائعة</button>
-          <button className="button primary small" disabled={disabled} onClick={()=>open({kind:'cost'})}><Plus/>مصروف</button>
-          {canShare&&<button className="button small" disabled={disabled} onClick={()=>open({kind:'sharedCost',annex:c})}>حصة من مصروف الحاوية</button>}
+          <button className="button small" disabled={fileDisabled} onClick={()=>mutate({type:'cost.templates',payload:{containerId:c.id}}).catch(()=>{})}>البنود الشائعة</button>
+          <button className="button primary small" disabled={fileDisabled} onClick={()=>open({kind:'cost'})}><Plus/>مصروف</button>
+          {canShare&&<button className="button small" disabled={fileDisabled} onClick={()=>open({kind:'sharedCost',annex:c})}>حصة من مصروف الحاوية</button>}
         </div>}>
           <DataTable headers={['البند','المبلغ الأصلي','المحمّل على السند','التوزيع حسب','النطاق','الحالة','']} rows={costs.map(cost=>[
             <div key="name"><strong>{cost.name}</strong>{cost.notes&&<small className="muted block">{cost.notes}</small>}</div>,
@@ -237,8 +277,8 @@ export default function TajerApp(){
             root.shareCosts&&!cost.sourceCostId&&costScope(cost)==='family'?'مشترك للمجموعة':'خاص بهذا السند',
             <Badge key="status" status={cost.confirmed?'final':'draft'} label={cost.confirmed?'مؤكد':'تقديري'}/>,
             c.status!=='final'?<div key="actions" className="row-actions">
-              {!cost.sourceCostId&&<button className="icon-button" aria-label={'تعديل '+cost.name} disabled={disabled} onClick={()=>open({kind:'cost',value:cost})}><Pencil size={16}/></button>}
-              <button className="icon-button danger-text" aria-label={'حذف '+cost.name} disabled={disabled} onClick={()=>open({kind:'delete',type:'cost.delete',id:cost.id,title:'حذف المصروف '+cost.name})}><Trash2 size={16}/></button>
+              {!cost.sourceCostId&&<button className="icon-button" aria-label={'تعديل '+cost.name} disabled={fileDisabled} onClick={()=>open({kind:'cost',value:cost})}><Pencil size={16}/></button>}
+              <button className="icon-button danger-text" aria-label={'حذف '+cost.name} disabled={fileDisabled} onClick={()=>open({kind:'delete',type:'cost.delete',id:cost.id,title:'حذف المصروف '+cost.name})}><Trash2 size={16}/></button>
             </div>:<ShieldCheck key="locked" size={16} className="muted"/>
           ])} empty="أضف مصاريف الصين والشحن والتخليص والنقل، أو ابدأ بالبنود الشائعة."/>
         </Panel>
@@ -262,11 +302,11 @@ export default function TajerApp(){
         <Notice>اختَر طريقة توزيع كل مصروف حسب بياناته. المصروف الخاص بصنف يُحمّل عليه مباشرة. مصاريف التوزيع للزبائن تُسجّل ضمن مصاريف البيع.</Notice>
       </>}
       {containerTab==='pricing'&&<>
-        <Panel title="اقتراح أسعار الجملة" icon={<Tags/>}><div className="pricing-controls"><Field label="هامش مستهدف من سعر البيع %"><input type="number" min="0" max="95" value={margin} onChange={e=>setMargin(e.target.value)}/></Field><Field label="مصاريف بيع متوقعة للقطعة"><MoneyInput value={allowance} onChange={setAllowance}/></Field><button className="button" disabled={disabled||!v.valid||!items.length} onClick={()=>{const m=Number(margin),a=Number(allowance);if(m<0||m>=100||!Number.isFinite(m)||!Number.isFinite(a)||a<0){setError('راجع الهامش والمصاريف المتوقعة.');return;}const draft:Record<string,string>={};v.rows.forEach(r=>draft[r.item.id]=String(Math.ceil((r.unit/100+a)/(1-m/100)*2-1e-9)/2));setPriceDraft(draft);setToast('حُسبت الأسعار المقترحة. راجعها ثم اضغط حفظ الأسعار.');}}><Calculator/>حساب الأسعار</button><button className="button primary" disabled={disabled||!Object.keys(priceDraft).length} onClick={async()=>{try{await mutate({type:'prices.save',payload:{items:Object.entries(priceDraft).map(([id,price])=>({id,price:Number(price)}))}},'تم تحديث أسعار الجملة.');setPriceDraft({});}catch{}}}><Check/>حفظ الأسعار</button></div><p className="hint">السعر = (تكلفة الوصول + مصاريف البيع للقطعة) ÷ (1 − الهامش). التقريب لأعلى نصف شيكل.</p></Panel>
-        <Panel title="التكلفة والمبيعات المتوقعة"><DataTable headers={['الموديل','القطع','تكلفة القطعة','سعر البيع المقترح','المبيعات المتوقعة','الربح الإجمالي المتوقع']} rows={v.rows.map(r=>{const price=Number(priceDraft[r.item.id]??r.item.price),revenue=cents(r.count*price);return [<ItemName key={r.item.id} item={r.item}/>,qty(r.count),v.valid?money(r.unit):'—',<div key="price" className="price-cell"><input type="number" min="0" step="0.5" aria-label={'سعر بيع '+r.item.model} value={priceDraft[r.item.id]??r.item.price} onChange={e=>setPriceDraft({...priceDraft,[r.item.id]:e.target.value})}/><span>₪</span></div>,money(revenue),v.valid?<span key="profit" className={revenue-r.total<0?'danger-text':'profit-text'}>{money(revenue-r.total)}</span>:'—'];})}/></Panel><Notice>توقع المبيعات يفترض بيع كامل الكمية بالسعر المقترح. الخصومات والمردودات ومصاريف البيع تؤثر في الربح الفعلي.</Notice>
+        <Panel title="اقتراح أسعار الجملة" icon={<Tags/>}><div className="pricing-controls"><Field label="هامش مستهدف من سعر البيع %"><input type="number" min="0" max="95" value={margin} onChange={e=>setMargin(e.target.value)}/></Field><Field label="مصاريف بيع متوقعة للقطعة"><MoneyInput value={allowance} onChange={setAllowance}/></Field><button className="button" disabled={fileDisabled||!v.valid||!items.length} onClick={()=>{const m=Number(margin),a=Number(allowance);if(m<0||m>=100||!Number.isFinite(m)||!Number.isFinite(a)||a<0){setError('راجع الهامش والمصاريف المتوقعة.');return;}const draft:Record<string,string>={};v.rows.forEach(r=>draft[r.item.id]=String(Math.ceil((r.unit/100+a)/(1-m/100)*2-1e-9)/2));setPriceDraft(draft);setToast('حُسبت الأسعار المقترحة. راجعها ثم اضغط حفظ الأسعار.');}}><Calculator/>حساب الأسعار</button><button className="button primary" disabled={fileDisabled||!Object.keys(priceDraft).length} onClick={async()=>{try{await mutate({type:'prices.save',payload:{items:Object.entries(priceDraft).map(([id,price])=>({id,price:Number(price)}))}},'تم تحديث أسعار الجملة.');setPriceDraft({});}catch{}}}><Check/>حفظ الأسعار</button></div><p className="hint">السعر = (تكلفة الوصول + مصاريف البيع للقطعة) ÷ (1 − الهامش). التقريب لأعلى نصف شيكل.</p></Panel>
+        <Panel title="التكلفة والمبيعات المتوقعة"><DataTable headers={['الموديل','القطع','تكلفة القطعة','سعر البيع المقترح','المبيعات المتوقعة','الربح الإجمالي المتوقع']} rows={v.rows.map(r=>{const price=Number(priceDraft[r.item.id]??r.item.price),revenue=cents(r.count*price);return [<ItemName key={r.item.id} item={r.item}/>,qty(r.count),v.valid?money(r.unit):'—',<div key="price" className="price-cell"><input disabled={fileDisabled} type="number" min="0" step="0.5" aria-label={'سعر بيع '+r.item.model} value={priceDraft[r.item.id]??r.item.price} onChange={e=>setPriceDraft({...priceDraft,[r.item.id]:e.target.value})}/><span>₪</span></div>,money(revenue),v.valid?<span key="profit" className={revenue-r.total<0?'danger-text':'profit-text'}>{money(revenue-r.total)}</span>:'—'];})}/></Panel><Notice>توقع المبيعات يفترض بيع كامل الكمية بالسعر المقترح. الخصومات والمردودات ومصاريف البيع تؤثر في الربح الفعلي.</Notice>
       </>}
-      {containerTab==='receive'&&<Panel title={editable?'الجرد عند الوصول':'تفاصيل الاستلام'} icon={<ClipboardCheck/>} action={editable&&<button className="button primary" disabled={disabled||!items.length} onClick={()=>open({kind:'receive'})}><PackageCheck/>استلام ومطابقة</button>}>
-        {editable?<Empty icon={<PackageCheck/>} title="الكشف جاهز للمطابقة عند الوصول" text="راجع العدد الفعلي والقطع التالفة لكل موديل، ثم اعتمد الاستلام لإضافة البضاعة إلى المخزون." action={<button className="button" disabled={disabled||!items.length} onClick={()=>open({kind:'receive'})}>بدء مطابقة الجرد<ArrowLeft size={16}/></button>}/>:<DataTable headers={['الموديل','المتوقع','السليم المستلم','التالف','فرق العدد','']} rows={items.map(i=>[<ItemName key={i.id} item={i}/>,qty(i.quantity),qty(i.received),qty(i.damaged),<span key="diff" className={i.received+i.damaged!==i.quantity?'danger-text':''}>{qty(i.received+i.damaged-i.quantity)}</span>,<button key="correct" className="button small" disabled={disabled} onClick={()=>open({kind:'receiptCorrection',item:i})}>تصحيح كمية الاستلام</button>])}/>}
+      {containerTab==='receive'&&<Panel title={editable?'الجرد عند الوصول':'تفاصيل الاستلام'} icon={<ClipboardCheck/>} action={editable&&<button className="button primary" disabled={fileDisabled||!items.length} onClick={()=>open({kind:'receive'})}><PackageCheck/>استلام ومطابقة</button>}>
+        {editable?<Empty icon={<PackageCheck/>} title="الكشف جاهز للمطابقة عند الوصول" text="راجع العدد الفعلي والقطع التالفة لكل موديل، ثم اعتمد الاستلام لإضافة البضاعة إلى المخزون." action={<button className="button" disabled={fileDisabled||!items.length} onClick={()=>open({kind:'receive'})}>بدء مطابقة الجرد<ArrowLeft size={16}/></button>}/>:<DataTable headers={['الموديل','المتوقع','السليم المستلم','التالف','فرق العدد','']} rows={items.map(i=>[<ItemName key={i.id} item={i}/>,qty(i.quantity),qty(i.received),qty(i.damaged),<span key="diff" className={i.received+i.damaged!==i.quantity?'danger-text':''}>{qty(i.received+i.damaged-i.quantity)}</span>,<button key="correct" className="button small" disabled={fileDisabled} onClick={()=>open({kind:'receiptCorrection',item:i})}>تصحيح كمية الاستلام</button>])}/>}
       </Panel>}
       {c.notes&&<Panel title={parent?"ملاحظات الملحق":"ملاحظات الحاوية"} icon={<NotebookPen/>}><p className="preserve-lines">{c.notes}</p></Panel>}
     </>;
@@ -431,10 +471,6 @@ export default function TajerApp(){
         setCustomerId(next.savedEntityId||next.customers.at(-1)!.id);
         setNewCustomerName('');
       }
-      if(action.type==='container.delete'){
-        if(current?.parentId)openContainer(current.parentId,'annexes');
-        else setSelected('');
-      }
       if(action.type==='stock.record'){
         const item=next.items.find(i=>i.id===action.payload.itemId)!;
         open({kind:'journal',key:itemGroupKey(item)});
@@ -447,6 +483,15 @@ export default function TajerApp(){
   }
   function modalBody(){
     if(!modal)return null;
+    if(modal.kind==='deleteContainer') {
+      const target=state.containers.find(container=>container.id===modal.id);
+      if(!target) return <Notice>لم يعد ملف الحاوية موجودًا.</Notice>;
+      const location=containerFolder(target,state.containers.find(container=>container.id===target.parentId));
+      if(location==='deleted') return <Notice>الملف موجود في المحذوفات.</Notice>;
+      return <ConfirmContainerDeletion key={target.id+location+target.status} container={target}
+        annexCount={containerAnnexes(state,target.id).length} disabled={disabled}
+        onCancel={close} onConfirm={()=>fileContainer('container.delete',target.id)}/>;
+    }
     if(modal.kind==='backup')return <BackupManager state={state} demo={demo} saving={saving} onBackup={backup} onRestore={restoreData}/>;
     if(modal.kind==='invoiceTemplate'){
       const hasDraft=Boolean(cart.length||customerId||newCustomerName||saleDate!==today()||method!=='cash'
@@ -464,7 +509,7 @@ export default function TajerApp(){
     }
     return <Editor key={modal.kind+('value'in modal?(modal.value?.id||'new'):'')} modal={modal} state={state} current={current} saving={saving} onSave={saveEditor} onCancel={close}/>;
   }
-  const modalTitles:Record<Modal['kind'],string>={container:'ملف الحاوية',item:'بيانات الصنف',cost:'مصروف وصول',import:'استيراد كشف الأصناف',customer:'بيانات الزبون',payment:'سند قبض',expense:'مصروف بيع وتشغيل',settings:'إعدادات المنشأة',statement:'كشف حساب الزبون',sale:'تفاصيل الفاتورة',invoiceTemplate:'اختيار فاتورة سابقة',receive:'الجرد والاستلام',finalize:'اعتماد تكلفة الوصول',void:'إلغاء الفاتورة',delete:'تأكيد الحذف',stockprice:'تعديل سعر البيع',backup:'النسخ الاحتياطية ونقل البيانات',install:'تثبيت تاجر',annex:'إضافة ملحق الحاوية',sharedCost:'حصة من مصروف الحاوية',recoverReceipt:'إضافة كمية من الجرد السابق',details:'تعديل بيانات الصنف',adjust:'تسوية المخزون',journal:'سجل حركة الصنف',recoveryPrice:'تعويض الخسارة في التسعير',sharing:'مشاركة مصاريف الحاويات',receiptCorrection:'تصحيح كمية الاستلام'};
+  const modalTitles:Record<Modal['kind'],string>={container:'ملف الحاوية',item:'بيانات الصنف',cost:'مصروف وصول',import:'استيراد كشف الأصناف',customer:'بيانات الزبون',payment:'سند قبض',expense:'مصروف بيع وتشغيل',settings:'إعدادات المنشأة',statement:'كشف حساب الزبون',sale:'تفاصيل الفاتورة',invoiceTemplate:'اختيار فاتورة سابقة',receive:'الجرد والاستلام',finalize:'اعتماد تكلفة الوصول',void:'إلغاء الفاتورة',delete:'تأكيد الحذف',deleteContainer:'النقل إلى المحذوفات',stockprice:'تعديل سعر البيع',backup:'النسخ الاحتياطية ونقل البيانات',install:'تثبيت تاجر',annex:'إضافة ملحق الحاوية',sharedCost:'حصة من مصروف الحاوية',recoverReceipt:'إضافة كمية من الجرد السابق',details:'تعديل بيانات الصنف',adjust:'تسوية المخزون',journal:'سجل حركة الصنف',recoveryPrice:'تعويض الخسارة في التسعير',sharing:'مشاركة مصاريف الحاويات',receiptCorrection:'تصحيح كمية الاستلام'};
 
   return <><div className="app-shell">
     <aside className="sidebar"><a className="brand" href="./" onClick={e=>{e.preventDefault();navigate('containers');setSelected('');}}><span className="brand-mark"><ContainerIcon/></span><span><strong>تاجر<span className="brand-dot">.</span></strong><small>الحاويات وبيع الملابس بالجملة</small></span></a><div className="nav-caption">مساحة العمل</div><nav aria-label="القائمة الرئيسية">{NAV.map(n=><button key={n.key} className={'nav-item'+(page===n.key?' active':'')} onClick={()=>navigate(n.key)}><n.icon/><span><strong>{n.label}</strong><small>{n.sub}</small></span>{page===n.key&&<span className="nav-active-dot"/>}</button>)}</nav><div className="sidebar-note"><Ship/><strong>كل قطعة، وحسابها.</strong><p>من كشف الحاوية إلى آخر فاتورة بيع.</p></div><div className="sidebar-bottom"><button className="sidebar-utility" onClick={backup}><Download size={17}/>نسخة احتياطية</button><button className="sidebar-utility" onClick={()=>open({kind:'backup'})}><Upload size={17}/>استعادة ونقل البيانات</button><button className="sidebar-utility" disabled={disabled} onClick={()=>open({kind:'settings'})}><SettingsIcon size={17}/>إعدادات المنشأة</button><div className="account"><span className="avatar">{(state.settings.name||'تاجر').slice(0,1)}</span><span><strong>{state.settings.name}</strong><small>{demo?'مساحة تجريبية':'الحفظ على هذا الجهاز'}</small></span><ShieldCheck size={17}/></div></div></aside>
@@ -474,7 +519,7 @@ export default function TajerApp(){
     <nav className="mobile-nav" aria-label="التنقل السريع">{NAV.map(n=><button key={n.key} className={page===n.key?'active':''} onClick={()=>navigate(n.key)}><n.icon size={21}/><span>{n.key==='reports'?'الحسابات':n.label}</span></button>)}</nav>
   </div>
   {toast&&<div className="toast" role="status"><CheckCircle2 size={19}/>{toast}</div>}
-  {modal&&<div className="modal-backdrop" onClick={e=>{if(e.target===e.currentTarget)close();}}><section className={'modal modal-'+modal.kind} role="dialog" aria-modal="true" aria-labelledby="modal-title"><div className="modal-heading"><div><span className="eyebrow">{demo?'المثال التجريبي':state.settings.name}</span><h2 id="modal-title">{modalTitles[modal.kind]}</h2></div><button className="icon-button" aria-label="إغلاق" disabled={saving} onClick={close}><X/></button></div>{modalError&&<ErrorNote>{modalError}</ErrorNote>}<div className="modal-body">{modalBody()}</div></section></div>}
+  {modal&&<div className="modal-backdrop" onClick={e=>{if(e.target===e.currentTarget)close();}}><section className={'modal modal-'+modal.kind} role="dialog" aria-modal="true" aria-labelledby="modal-title" onKeyDown={e=>{if(e.key==='Escape'&&modal.kind==='deleteContainer'){e.stopPropagation();close();}}}><div className="modal-heading"><div><span className="eyebrow">{demo?'المثال التجريبي':state.settings.name}</span><h2 id="modal-title">{modalTitles[modal.kind]}</h2></div><button className="icon-button" aria-label="إغلاق" disabled={saving} onClick={close}><X/></button></div>{modalError&&<ErrorNote>{modalError}</ErrorNote>}<div className="modal-body">{modalBody()}</div></section></div>}
   <div className="print-only">{printTarget&&<Printable state={state} target={printTarget}/>}</div>
   </>;
 }
@@ -603,7 +648,7 @@ function SaleCostPreview({state,line,earlierLines,saleDate,model,onClose}:{
   </div>;
 }
 
-function Editor({modal,state,current,saving,onSave,onCancel}:{modal:Exclude<Modal,WarehouseModal|ValuationModal|{kind:'import'|'statement'|'sale'|'invoiceTemplate'|'backup'|'install'}>;state:State;current?:Container;saving:boolean;onSave:(a:Action)=>Promise<void>;onCancel:()=>void}){
+function Editor({modal,state,current,saving,onSave,onCancel}:{modal:Exclude<Modal,WarehouseModal|ValuationModal|{kind:'import'|'statement'|'sale'|'invoiceTemplate'|'backup'|'install'|'deleteContainer'}>;state:State;current?:Container;saving:boolean;onSave:(a:Action)=>Promise<void>;onCancel:()=>void}){
   function initial():Record<string,any>{
     if(modal.kind==='container')return modal.value?{...modal.value}:{name:'',supplier:'',currency:'ILS',fx:1,eta:'',notes:''};
     if(modal.kind==='item')return modal.value?{...modal.value}:{model:'',name:'',color:'',size:'',barcode:'',quantity:'',purchase:'',currency:current?.currency||'ILS',fx:current?.fx||1,volume:'',weight:'',price:'',notes:''};
