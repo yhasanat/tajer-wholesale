@@ -3,7 +3,7 @@ import {emptyState, currencies, variant, calculateContainer, cents, adjustedOut,
   itemGroupKey, regularProductKey, isReceived, itemReceiptDate, additionalStockValue,
   sharedCostRemaining} from './domain.ts';
 
-export type BackupFile={format:'tajer-backup';version:4;app:'tajer-github-pages';exportedAt:string;demo:boolean;state:State};
+export type BackupFile={format:'tajer-backup';version:5;app:'tajer-github-pages';exportedAt:string;demo:boolean;state:State};
 export type BackupSummary={containers:number;items:number;sales:number;customers:number;payments:number;annexes:number;movements:number};
 const collections=['containers','items','costs','customers','sales','payments','operatingExpenses','stockMovements','valuationChanges'] as const;
 function ensure(ok:unknown,message:string):asserts ok{if(!ok)throw Error('النسخة الاحتياطية غير صالحة: '+message);}
@@ -18,12 +18,12 @@ export function backupSummary(state:State):BackupSummary {
     payments:state.payments.length,annexes:state.containers.filter(container=>container.parentId).length,
     movements:(state.stockMovements?.length??0)+(state.valuationChanges?.length??0)};
 }
-export function makeBackup(state:State,demo=false):BackupFile{return {format:'tajer-backup',version:4,app:'tajer-github-pages',exportedAt:new Date().toISOString(),demo,state:structuredClone(state)};}
+export function makeBackup(state:State,demo=false):BackupFile{return {format:'tajer-backup',version:5,app:'tajer-github-pages',exportedAt:new Date().toISOString(),demo,state:structuredClone(state)};}
 export function parseBackup(input:string|unknown){let raw:unknown=input;if(typeof input==='string'){ensure(input.length<=25*1024*1024,'حجم الملف أكبر من المسموح');try{raw=JSON.parse(input);}catch{throw Error('الملف ليس نسخة JSON صالحة. اختر نسخة احتياطية صادرة من برنامج تاجر.');}}
   const root=obj(raw,'الملف');
-  ensure(root.format==='tajer-backup'&&[1,2,3,4].includes(root.version),'اختر نسخة احتياطية صادرة من برنامج تاجر');
+  ensure(root.format==='tajer-backup'&&[1,2,3,4,5].includes(root.version),'اختر نسخة احتياطية صادرة من برنامج تاجر');
   if(root.version>=3) ensure(Array.isArray(obj(root.state,'البيانات').stockMovements),'سجل حركات المخزون مفقود');
-  if(root.version===4) ensure(Array.isArray(obj(root.state,'البيانات').valuationChanges),'سجل تصحيح الكميات ومشاركة المصاريف مفقود');
+  if(root.version>=4) ensure(Array.isArray(obj(root.state,'البيانات').valuationChanges),'سجل تصحيح الكميات ومشاركة المصاريف مفقود');
   const state=validateState(root.state);
   return {state,exportedAt:typeof root.exportedAt==='string'?root.exportedAt:'',demo:root.demo===true,summary:backupSummary(state)};
 }
@@ -43,6 +43,11 @@ export function validateState(value:unknown):State{
   const containers=new Map(state.containers.map(c=>[c.id,c])),items=new Map(state.items.map(i=>[i.id,i])),customers=new Set(state.customers.map(c=>c.id)),variants=new Set<string>(),sold=new Map<string,number>();
   for(const c of state.containers){for(const key of ['code','name','supplier','eta','notes','createdAt','receivedAt'] as const)str(c[key],'الحاوية / '+key,key==='code'||key==='name');currency(c,'الحاوية');ensure(['draft','transit','received','final'].includes(c.status),'حالة الحاوية غير معروفة');if(c.eta)isoDate(c.eta,'الوصول المتوقع');if(['received','final'].includes(c.status))isoDate(c.receivedAt.slice(0,10),'تاريخ الاستلام');}
   for(const container of state.containers) {
+    for(const timestamp of [container.archivedAt,container.deletedAt]) {
+      if(timestamp===undefined) continue;
+      const time=typeof timestamp==='string'?Date.parse(timestamp):NaN;
+      ensure(Number.isFinite(time)&&new Date(time).toISOString()===timestamp,'تاريخ أرشفة الحاوية أو حذفها غير صحيح');
+    }
     if(container.shareCosts!==undefined) ensure(!container.parentId&&typeof container.shareCosts==='boolean','إعداد مشاركة المصاريف غير صحيح');
     if(container.parentId!==undefined) {
       str(container.parentId,'مرجع الحاوية الأصلية',true);
